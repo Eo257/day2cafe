@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>빵집 재고 관리</title>
+</head>
+<body>
+
+  <header>
+    <h1>빵집 재고 관리</h1>
+  </header>
+
+  <noscript><p>이 앱을 쓰려면 JavaScript를 켜 주세요.</p></noscript>
+
+  <main>
+    <p id="load-error" role="alert" hidden></p>
+
+    <!-- 1. 발주 알림 -->
+    <section aria-labelledby="alert-title">
+      <h2 id="alert-title">발주 알림</h2>
+      <p id="alert-summary" role="status"></p>
+      <ul id="alert-list"></ul>
+    </section>
+
+    <!-- 2. 재고 목록 -->
+    <section aria-labelledby="stock-title">
+      <h2 id="stock-title">재고 목록</h2>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">재료</th>
+            <th scope="col">현재 수량</th>
+            <th scope="col">상태</th>
+          </tr>
+        </thead>
+        <tbody id="stock-body"></tbody>
+      </table>
+    </section>
+
+    <!-- 3. 입출고 기록하기 -->
+    <section aria-labelledby="record-title">
+      <h2 id="record-title">입출고 기록하기</h2>
+      <form id="record-form" novalidate>
+        <p>
+          <label for="item">재료</label>
+          <select id="item" name="item"></select>
+        </p>
+        <fieldset>
+          <legend>구분</legend>
+          <label><input type="radio" name="type" value="in" checked> 입고 (들어옴)</label>
+          <label><input type="radio" name="type" value="out"> 출고 (사용함)</label>
+        </fieldset>
+        <p>
+          <label for="qty">수량(개)</label>
+          <input id="qty" name="qty" type="number" inputmode="numeric" min="1" max="9999" step="1">
+        </p>
+        <button id="submit" type="submit">기록하기</button>
+      </form>
+      <p id="message" role="status"></p>
+    </section>
+
+    <!-- 4. 최근 기록 -->
+    <section aria-labelledby="history-title">
+      <h2 id="history-title">최근 기록</h2>
+      <p id="history-empty">아직 기록이 없어요.</p>
+      <ul id="history-list"></ul>
+    </section>
+  </main>
+
+  <script>
+    'use strict';
+
+    const ITEMS = ['밀가루', '버터', '우유', '설탕', '달걀'];
+    const ORDER_LIMIT = 5;        // 이 수량 이하면 발주 알림
+    const MAX_QTY = 9999;
+    const HISTORY_SIZE = 20;
+    const STORAGE_KEY = 'bakery-stock-records';
+    const TYPE_NAMES = { in: '입고', out: '출고' };
+
+    const $ = (id) => document.getElementById(id);
+    const form = $('record-form');
+
+    function createElement(tag, text) {
+      const element = document.createElement(tag);
+      element.textContent = text;
+      return element;
+    }
+
+    function isRecord(record) {
+      return Boolean(record)
+        && ITEMS.includes(record.item)
+        && Object.hasOwn(TYPE_NAMES, record.type)
+        && Number.isInteger(record.qty) && record.qty > 0
+        && !Number.isNaN(Date.parse(record.at));
+    }
+
+    // 저장된 기록을 읽는다. 읽을 수 없으면 오류를 낸다.
+    function loadRecords() {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved === null) return [];
+      const records = JSON.parse(saved);
+      if (!Array.isArray(records) || !records.every(isRecord)) {
+        throw new Error('저장된 기록의 형식이 올바르지 않음');
+      }
+      return records;
+    }
+
+    // 현재 수량 = 입고 합계 - 출고 합계
+    function countStock(records) {
+      const stock = Object.fromEntries(ITEMS.map((item) => [item, 0]));
+      for (const record of records) {
+        stock[record.item] += record.type === 'in' ? record.qty : -record.qty;
+      }
+      return stock;
+    }
+
+    function render(records) {
+      const stock = countStock(records);
+      const lowItems = ITEMS.filter((item) => stock[item] <= ORDER_LIMIT);
+
+      $('alert-summary').textContent = lowItems.length
+        ? `발주가 필요한 재료가 ${lowItems.length}가지 있어요.`
+        : '지금은 발주할 재료가 없어요.';
+      $('alert-list').replaceChildren(
+        ...lowItems.map((item) => createElement('li', `${item}: ${stock[item]}개 남음`))
+      );
+
+      $('stock-body').replaceChildren(...ITEMS.map((item) => {
+        const row = document.createElement('tr');
+        const name = createElement('th', item);
+        name.scope = 'row';
+        row.append(
+          name,
+          createElement('td', `${stock[item]}개`),
+          createElement('td', stock[item] <= ORDER_LIMIT ? '발주 필요' : '충분')
+        );
+        return row;
+      }));
+
+      const recent = records.slice(-HISTORY_SIZE).reverse();
+      $('history-empty').hidden = recent.length > 0;
+      $('history-list').replaceChildren(...recent.map((record) => {
+        const time = new Date(record.at).toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short' });
+        return createElement('li', `${time} · ${record.item} · ${TYPE_NAMES[record.type]} ${record.qty}개`);
+      }));
+    }
+
+    // 저장된 기록으로 화면을 새로 그린다.
+    function refresh() {
+      try {
+        render(loadRecords());
+        $('load-error').hidden = true;
+        $('submit').disabled = false;
+      } catch (error) {
+        console.error(error);
+        $('load-error').textContent = '저장된 기록을 불러오지 못했어요. 기록은 지우지 않았어요.';
+        $('load-error').hidden = false;
+        $('submit').disabled = true;
+      }
+    }
+
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const message = $('message');
+      const item = form.elements.item.value;
+      const type = form.elements.type.value;
+      const qty = Number(form.elements.qty.value);
+
+      if (!Number.isInteger(qty) || qty < 1 || qty > MAX_QTY) {
+        message.textContent = `수량은 1부터 ${MAX_QTY}까지의 숫자(소수점 없이)로 넣어 주세요.`;
+        return;
+      }
+
+      let records;
+      try {
+        records = loadRecords();
+      } catch (error) {
+        refresh();
+        return;
+      }
+
+      const current = countStock(records)[item];
+      if (type === 'out' && qty > current) {
+        message.textContent = `${item} 재고는 ${current}개예요. 그보다 많이 출고할 수 없어요.`;
+        return;
+      }
+
+      records.push({ item, type, qty, at: new Date().toISOString() });
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
+      } catch (error) {
+        console.error(error);
+        message.textContent = '저장하지 못했어요. 이번 기록은 반영되지 않았어요.';
+        return;
+      }
+
+      form.elements.qty.value = '';
+      render(records);
+      message.textContent = `${item} ${TYPE_NAMES[type]} ${qty}개를 기록했어요. 현재 ${countStock(records)[item]}개예요.`;
+    });
+
+    // 다른 탭에서 기록이 바뀌면 화면도 새로 그린다.
+    window.addEventListener('storage', refresh);
+
+    $('item').replaceChildren(...ITEMS.map((item) => createElement('option', item)));
+    refresh();
+  </script>
+
+</body>
+</html>
